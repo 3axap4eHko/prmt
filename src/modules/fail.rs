@@ -23,7 +23,7 @@ impl Module for FailModule {
         }
 
         let symbol = match format {
-            "" | "full" => "❯".to_string(),
+            "" => "❯".to_string(),
             "code" => exit_code.to_string(),
             custom => custom.to_string(),
         };
@@ -76,7 +76,9 @@ mod tests {
             exit_code: Some(1),
             ..ModuleContext::default()
         };
-        let result = module.render("✗", &context).unwrap();
-        assert_eq!(result, Some("✗".to_string()));
+        for symbol in ["✗", "full"] {
+            let result = module.render(symbol, &context).unwrap();
+            assert_eq!(result.as_deref(), Some(symbol));
+        }
     }
 }

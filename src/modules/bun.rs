@@ -29,6 +29,8 @@ impl Module for BunModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "bun")?;
+
         let has_marker = BUN_MARKERS
             .iter()
             .copied()
@@ -40,9 +42,6 @@ impl Module for BunModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        // Validate and normalize format
-        let normalized_format = utils::validate_version_format(format, "bun")?;
 
         let version = match get_bun_version() {
             Some(v) => v,

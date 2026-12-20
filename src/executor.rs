@@ -4,7 +4,6 @@ use crate::module_trait::{ModuleContext, ModuleRef};
 use crate::parser::{Params, Token, parse};
 use crate::registry::ModuleRegistry;
 use crate::style::{AnsiStyle, ModuleStyle, Shell, global_no_color};
-use std::borrow::Cow;
 use std::collections::HashSet;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, mpsc};
@@ -64,7 +63,7 @@ fn recv_reply_until(
                 .checked_duration_since(Instant::now())
                 .unwrap_or_default();
             if remaining.is_zero() {
-                return None;
+                return done_rx.try_recv().ok();
             }
             done_rx.recv_timeout(remaining).ok()
         }
@@ -119,7 +118,7 @@ fn style_output(
     if !params.prefix.is_empty() {
         segment.push_str(&params.prefix);
     }
-    segment.push_str(&text);
+    context.shell.write_module_value(&mut segment, &text);
     if !params.suffix.is_empty() {
         segment.push_str(&params.suffix);
     }
@@ -136,6 +135,7 @@ fn style_output(
     Ok(Some(styled))
 }
 
+/// Render with the supplied modules. Either `no_color` or `NO_COLOR` disables styling.
 #[allow(dead_code)]
 pub fn render_template(
     template: &str,
@@ -143,41 +143,57 @@ pub fn render_template(
     context: &ModuleContext,
     no_color: bool,
 ) -> Result<String> {
-    let tokens = parse(template);
-    validate_module_occurrences(&tokens)?;
-    render_tokens(tokens, registry, context, no_color, template.len(), None)
+    render_parsed_template(
+        &parse(template),
+        registry,
+        context,
+        no_color,
+        template.len(),
+    )
+}
+
+pub(crate) fn render_parsed_template(
+    tokens: &[Token<'_>],
+    registry: &ModuleRegistry,
+    context: &ModuleContext,
+    no_color: bool,
+    template_len: usize,
+) -> Result<String> {
+    validate_module_occurrences(tokens)?;
+    render_tokens(tokens, registry, context, no_color, template_len, None)
 }
 
 enum PlanItem<'a> {
-    Static(Cow<'a, str>),
+    Static(&'a str),
     Fast {
-        params: Params<'a>,
+        params: &'a Params<'a>,
         module: ModuleRef,
     },
     Blocking {
-        params: Params<'a>,
+        params: &'a Params<'a>,
         module: ModuleRef,
     },
 }
 
 enum Slot<'a> {
-    Static(Cow<'a, str>),
+    Static(&'a str),
     Rendered(Option<String>),
     Pending {
-        params: Params<'a>,
+        params: &'a Params<'a>,
         result: Option<SlotResult>,
     },
 }
 
-fn render_tokens<'a>(
-    tokens: Vec<Token<'a>>,
+fn render_tokens(
+    tokens: &[Token<'_>],
     registry: &ModuleRegistry,
     context: &ModuleContext,
     no_color: bool,
     template_len: usize,
     timeout: Option<Duration>,
 ) -> Result<String> {
-    let mut plan: Vec<PlanItem<'a>> = Vec::with_capacity(tokens.len());
+    let no_color = no_color || global_no_color();
+    let mut plan = Vec::with_capacity(tokens.len());
     let mut blocking_count = 0usize;
 
     for token in tokens {
@@ -223,10 +239,10 @@ fn render_plan_inline<'a>(
 
     for item in plan {
         match item {
-            PlanItem::Static(text) => output.push_str(&text),
+            PlanItem::Static(text) => output.push_str(text),
             PlanItem::Fast { params, module } | PlanItem::Blocking { params, module } => {
                 let text = module.render(&params.format, context)?;
-                if let Some(value) = style_output(text, &params, context, no_color)? {
+                if let Some(value) = style_output(text, params, context, no_color)? {
                     output.push_str(&value);
                 }
             }
@@ -267,7 +283,7 @@ fn render_plan_parallel<'a>(
             PlanItem::Static(text) => slots.push(Slot::Static(text)),
             PlanItem::Fast { params, module } => {
                 let text = module.render(&params.format, context)?;
-                let rendered = style_output(text, &params, context, no_color)?;
+                let rendered = style_output(text, params, context, no_color)?;
                 slots.push(Slot::Rendered(rendered));
             }
             PlanItem::Blocking { params, .. } => {
@@ -284,7 +300,7 @@ fn render_plan_parallel<'a>(
     let mut output = String::with_capacity(estimate_output_size(template_len));
     for slot in slots {
         match slot {
-            Slot::Static(text) => output.push_str(&text),
+            Slot::Static(text) => output.push_str(text),
             Slot::Rendered(Some(value)) => output.push_str(&value),
             Slot::Rendered(None) => {}
             Slot::Pending { params, result } => {
@@ -299,7 +315,7 @@ fn render_plan_parallel<'a>(
                         }
                     }
                 };
-                if let Some(value) = style_output(text, &params, context, no_color)? {
+                if let Some(value) = style_output(text, params, context, no_color)? {
                     output.push_str(&value);
                 }
             }
@@ -355,12 +371,11 @@ pub fn execute_with_shell(
         stdin_data,
         cwd,
     };
-    let resolved_no_color = no_color || global_no_color();
     render_tokens(
-        tokens,
+        &tokens,
         &registry,
         &context,
-        resolved_no_color,
+        no_color,
         format_str.len(),
         timeout,
     )
@@ -424,7 +439,7 @@ fn build_registry(tokens: &[Token<'_>]) -> Result<ModuleRegistry> {
     Ok(registry)
 }
 
-pub(crate) fn validate_module_occurrences(tokens: &[Token<'_>]) -> Result<()> {
+fn validate_module_occurrences(tokens: &[Token<'_>]) -> Result<()> {
     let mut seen: HashSet<&str> = HashSet::new();
 
     for token in tokens {
@@ -470,6 +485,7 @@ mod tests {
     use crate::error::Result;
     use crate::module_trait::Module;
     use serial_test::serial;
+    use std::borrow::Cow;
 
     struct SlowModule {
         delay: Duration,
@@ -558,6 +574,25 @@ mod tests {
             prefix: Cow::Borrowed(""),
             suffix: Cow::Borrowed(""),
         }
+    }
+
+    #[test]
+    fn zsh_escapes_module_values_inside_ansi_delimiters() {
+        let context = ModuleContext {
+            shell: Shell::Zsh,
+            ..test_context()
+        };
+        let params = Params {
+            style: Cow::Borrowed("red"),
+            ..test_params()
+        };
+
+        let output = style_output(Some("%{value%}".into()), &params, &context, false).unwrap();
+
+        assert_eq!(
+            output.as_deref(),
+            Some("%{\x1b[31m%}%%{value%%}%{\x1b[0m%}")
+        );
     }
 
     #[test]
@@ -658,6 +693,55 @@ mod tests {
     }
 
     #[test]
+    fn expired_deadline_collects_queued_values_without_waiting_for_missing_replies() {
+        let (tx, rx) = mpsc::channel();
+        let params = test_params();
+        let mut slots = [(); 3].map(|_| Slot::Pending {
+            params: &params,
+            result: None,
+        });
+        for (index, value) in [(2, Some("ready".to_string())), (1, None)] {
+            tx.send(WorkerReply {
+                index,
+                result: SlotResult::Value(value),
+            })
+            .unwrap();
+        }
+
+        collect_pending(&rx, &mut slots, 3, Some(Instant::now())).unwrap();
+
+        assert!(matches!(slots[0], Slot::Pending { result: None, .. }));
+        assert!(matches!(
+            slots[1],
+            Slot::Pending {
+                result: Some(SlotResult::Value(None)),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &slots[2],
+            Slot::Pending { result: Some(SlotResult::Value(Some(text))), .. } if text == "ready"
+        ));
+    }
+
+    #[test]
+    fn expired_deadline_propagates_queued_errors() {
+        let (tx, rx) = mpsc::channel();
+        let mut slots = [Slot::Pending {
+            params: &test_params(),
+            result: None,
+        }];
+        tx.send(WorkerReply {
+            index: 0,
+            result: SlotResult::Error(PromptError::ModulePanic("test".to_string())),
+        })
+        .unwrap();
+
+        let result = collect_pending(&rx, &mut slots, 1, Some(Instant::now()));
+        assert!(matches!(result, Err(PromptError::ModulePanic(name)) if name == "test"));
+    }
+
+    #[test]
     #[serial]
     fn global_timeout_keeps_ready_later_slot() {
         let slow: ModuleRef = Arc::new(SlowModule {
@@ -674,13 +758,14 @@ mod tests {
         spawn_slot_render(0, "slow", &slow, "", &ctx, &done_tx);
         spawn_slot_render(1, "fast", &fast, "", &ctx, &done_tx);
         drop(done_tx);
+        let params = test_params();
         let mut slots = vec![
             Slot::Pending {
-                params: test_params(),
+                params: &params,
                 result: None,
             },
             Slot::Pending {
-                params: test_params(),
+                params: &params,
                 result: None,
             },
         ];
@@ -747,7 +832,7 @@ mod tests {
         let (result_tx, result_rx) = std::sync::mpsc::sync_channel(1);
 
         let handle = thread::spawn(move || {
-            let result = render_tokens(tokens, &registry, &ctx, true, 12, None);
+            let result = render_tokens(&tokens, &registry, &ctx, true, 12, None);
             let _ = result_tx.send(result);
         });
 
@@ -767,6 +852,51 @@ mod tests {
             Err(PromptError::InvalidFormat { module, format, .. })
                 if module == "err" && format == "bad"
         ));
+    }
+
+    #[test]
+    fn inactive_version_modules_reject_invalid_formats() {
+        let context = test_context();
+        for name in VERSION_MODULES {
+            let module = instantiate_module(name).unwrap();
+            assert_eq!(module.render("major", &context).unwrap(), None, "{name}");
+            assert_invalid_version_format(name, module.as_ref(), &context);
+        }
+    }
+
+    #[test]
+    fn active_version_modules_reject_invalid_formats_with_no_version() {
+        let project = tempfile::tempdir().unwrap();
+        for name in VERSION_MODULES {
+            let module = instantiate_module(name).unwrap();
+            let marker = module.fs_markers()[0];
+            std::fs::write(project.path().join(marker), "").unwrap();
+            let context = ModuleContext {
+                detection: detect_from(&HashSet::from([marker]), project.path()),
+                no_version: true,
+                ..test_context()
+            };
+            assert_eq!(
+                module.render("major", &context).unwrap().as_deref(),
+                Some(""),
+                "{name}"
+            );
+            assert_invalid_version_format(name, module.as_ref(), &context);
+        }
+    }
+
+    const VERSION_MODULES: [&str; 7] = ["bun", "deno", "elixir", "go", "node", "python", "rust"];
+
+    fn assert_invalid_version_format(name: &str, module: &dyn Module, context: &ModuleContext) {
+        let result = module.render("bad", context);
+        assert!(
+            matches!(
+                &result,
+                Err(PromptError::InvalidFormat { module, format, .. })
+                    if module == name && format == "bad"
+            ),
+            "{name}: {result:?}"
+        );
     }
 
     #[test]

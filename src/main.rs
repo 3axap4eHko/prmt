@@ -27,7 +27,7 @@ ARGS:
     <FORMAT>           Format string (default from PRMT_FORMAT env var)
 
 OPTIONS:
-    -f, --format <FORMAT>    Format string
+    -f, --format <FORMAT>    Specify the format once, here or as a positional argument
     -n, --no-version        Skip version detection for speed
     -t, --timeout <MS>      Prompt timeout in ms (default 0, disabled)
     -d, --debug             Show debug information and timing
@@ -75,7 +75,14 @@ where
 
     let mut parser = lexopt::Parser::from_iter(args);
     while let Some(arg) = parser.next()? {
+        let arg = match arg {
+            Short('f') | Long("format") => Value(parser.value()?),
+            other => other,
+        };
         match arg {
+            Value(value) if format.is_none() => {
+                format = Some(value.string()?);
+            }
             Short('h') | Long("help") => {
                 print!("{}", HELP);
                 std::process::exit(0);
@@ -83,9 +90,6 @@ where
             Short('V') | Long("version") => {
                 println!("prmt {}", VERSION);
                 std::process::exit(0);
-            }
-            Short('f') | Long("format") => {
-                format = Some(parser.value()?.string()?);
             }
             Short('n') | Long("no-version") => {
                 no_version = true;
@@ -111,14 +115,6 @@ where
             Long("shell") => {
                 let value = parser.value()?.string()?;
                 shell = Some(style::Shell::from_str(&value)?);
-            }
-            arg if matches!(&arg, Value(_)) => {
-                let Value(val) = arg else { unreachable!() };
-                if format.is_none() {
-                    format = Some(val.string()?);
-                } else {
-                    return Err(Value(val).unexpected());
-                }
             }
             _ => return Err(arg.unexpected()),
         }
@@ -365,29 +361,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_args_accepts_single_positional_format() {
-        let cli = parse_args_from(["prmt", "{path}"]).expect("parse args");
-
-        assert_eq!(cli.format.as_deref(), Some("{path}"));
+    fn parse_args_accepts_single_format() {
+        for args in [
+            &["prmt", "{path}"][..],
+            &["prmt", "-f", "{path}"],
+            &["prmt", "--format={path}"],
+        ] {
+            let cli = parse_args_from(args.iter().copied()).expect("parse args");
+            assert_eq!(cli.format.as_deref(), Some("{path}"), "{args:?}");
+        }
     }
 
     #[test]
-    fn parse_args_rejects_multiple_positional_formats() {
-        let err = match parse_args_from(["prmt", "{path}", "{git}"]) {
-            Ok(_) => panic!("expected error"),
-            Err(err) => err,
-        };
-
-        assert_eq!(err.to_string(), "unexpected argument \"{git}\"");
-    }
-
-    #[test]
-    fn parse_args_rejects_positional_when_flag_format_is_present() {
-        let err = match parse_args_from(["prmt", "--format", "{path}", "{git}"]) {
-            Ok(_) => panic!("expected error"),
-            Err(err) => err,
-        };
-
-        assert_eq!(err.to_string(), "unexpected argument \"{git}\"");
+    fn parse_args_rejects_second_format_in_any_order() {
+        for args in [
+            &["prmt", "{path}", "{git}"][..],
+            &["prmt", "--format", "{path}", "{git}"],
+            &["prmt", "{path}", "-f", "{git}"],
+            &["prmt", "-f", "{path}", "--format={git}"],
+            &["prmt", "--format", "{path}", "-f", "{git}"],
+        ] {
+            let err = match parse_args_from(args.iter().copied()) {
+                Ok(_) => panic!("accepted duplicate formats in {args:?}"),
+                Err(err) => err,
+            };
+            assert_eq!(err.to_string(), "unexpected argument \"{git}\"", "{args:?}");
+        }
     }
 }

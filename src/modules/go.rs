@@ -27,6 +27,8 @@ impl Module for GoModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "go")?;
+
         if context.marker_path("go.mod").is_none() {
             return Ok(None);
         }
@@ -34,9 +36,6 @@ impl Module for GoModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        // Validate and normalize format
-        let normalized_format = utils::validate_version_format(format, "go")?;
 
         let version = match get_go_version() {
             Some(v) => v,

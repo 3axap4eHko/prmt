@@ -37,6 +37,17 @@ pub enum Shell {
 }
 
 impl Shell {
+    pub(crate) fn write_module_value(self, output: &mut String, mut value: &str) {
+        if self == Shell::Zsh {
+            while let Some((before, after)) = value.split_once('%') {
+                output.push_str(before);
+                output.push_str("%%");
+                value = after;
+            }
+        }
+        output.push_str(value);
+    }
+
     fn delimiters(self) -> (&'static str, &'static str) {
         match self {
             Shell::Zsh => ("%{", "%}"),
@@ -189,17 +200,12 @@ impl ModuleStyle for AnsiStyle {
 fn parse_hex_color(hex: &str) -> Result<(u8, u8, u8), String> {
     let hex = hex.trim_start_matches('#');
 
-    if hex.len() != 6 {
+    if hex.len() != 6 || hex.starts_with('+') {
         return Err(format!("Invalid hex color: {}", hex));
     }
 
-    let r =
-        u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("Invalid hex color: {}", hex))?;
-    let g =
-        u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("Invalid hex color: {}", hex))?;
-    let b =
-        u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("Invalid hex color: {}", hex))?;
-
+    let rgb = u32::from_str_radix(hex, 16).map_err(|_| format!("Invalid hex color: {}", hex))?;
+    let [_, r, g, b] = rgb.to_be_bytes();
     Ok((r, g, b))
 }
 
@@ -328,6 +334,34 @@ mod tests {
     fn test_parse_hex_color() {
         let style = AnsiStyle::parse("#00ff00").unwrap();
         assert!(matches!(style.color, Some(Color::Rgb(0, 255, 0))));
+    }
+
+    #[test]
+    fn hex_color_rejects_multibyte_input_across_first_channel_boundary() {
+        assert_eq!(
+            AnsiStyle::parse("#a\u{e9}bcd").unwrap_err(),
+            "Invalid hex color: a\u{e9}bcd"
+        );
+    }
+
+    #[test]
+    fn hex_color_rejects_multibyte_input_across_second_channel_boundary() {
+        assert_eq!(
+            AnsiStyle::parse("red+#abc\u{e9}d").unwrap_err(),
+            "Invalid hex color: abc\u{e9}d"
+        );
+    }
+
+    #[test]
+    fn hex_color_requires_six_hex_digits() {
+        for invalid in ["abcde", "abcdef0", "abczef", "+12345"] {
+            assert_eq!(
+                AnsiStyle::parse(&format!("red+#{invalid}")).unwrap_err(),
+                format!("Invalid hex color: {invalid}")
+            );
+        }
+        let style = AnsiStyle::parse("#01aBfF").unwrap();
+        assert_eq!(style.color, Some(Color::Rgb(1, 171, 255)));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use bitflags::bitflags;
 #[cfg(feature = "git-gix")]
 use gix::bstr::{BString, ByteSlice};
 #[cfg(feature = "git-gix")]
-use gix::dir::entry::Status as DirEntryStatus;
+use gix::dir::entry::{Kind as DirEntryKind, Status as DirEntryStatus};
 #[cfg(feature = "git-gix")]
 use gix::dir::walk::EmissionMode as DirwalkEmissionMode;
 #[cfg(feature = "git-gix")]
@@ -122,22 +122,23 @@ fn collect_git_status_fast(repo: &gix::Repository) -> Option<GitStatus> {
         match item {
             StatusItem::IndexWorktree(change) => match change {
                 IndexWorktreeItem::DirectoryContents { entry, .. } => {
-                    if matches!(entry.status, DirEntryStatus::Untracked) {
-                        let full = workdir.join(entry.rela_path.to_str_lossy().as_ref());
-                        if !full.is_dir() || dir_has_files(&full) {
-                            status |= GitStatus::UNTRACKED;
-                        }
+                    if matches!(entry.status, DirEntryStatus::Untracked)
+                        && (entry.disk_kind != Some(DirEntryKind::Directory)
+                            || dir_has_files(
+                                &workdir.join(entry.rela_path.to_str_lossy().as_ref()),
+                            ))
+                    {
+                        status |= GitStatus::UNTRACKED;
                     }
                 }
                 IndexWorktreeItem::Modification {
                     status: entry_status,
                     ..
                 } => match entry_status {
-                    IndexEntryStatus::IntentToAdd => status |= GitStatus::STAGED,
                     IndexEntryStatus::NeedsUpdate(_) => {}
-                    IndexEntryStatus::Conflict { .. } | IndexEntryStatus::Change(_) => {
-                        status |= GitStatus::MODIFIED;
-                    }
+                    IndexEntryStatus::IntentToAdd
+                    | IndexEntryStatus::Conflict { .. }
+                    | IndexEntryStatus::Change(_) => status |= GitStatus::MODIFIED,
                 },
                 IndexWorktreeItem::Rewrite { .. } => {
                     status |= GitStatus::MODIFIED;
@@ -450,6 +451,50 @@ mod tests {
         git_init(dir.path());
 
         assert!(get_git_status_slow(dir.path()).is_empty());
+    }
+
+    fn assert_git_status(root: &Path, expected: GitStatus) {
+        assert_eq!(get_git_status_slow(root).bits(), expected.bits());
+        #[cfg(feature = "git-gix")]
+        {
+            let repo = gix::ThreadSafeRepository::open(root).expect("open repo");
+            let status = collect_git_status_fast(&repo.to_thread_local()).expect("gix status");
+            assert_eq!(status.bits(), expected.bits(), "gix returned {status:?}");
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn untracked_symlink_to_empty_directory_counts_as_a_file() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        git_init(root);
+        fs::create_dir(root.join("empty")).expect("create empty directory");
+        assert_git_status(root, GitStatus::empty());
+
+        std::os::unix::fs::symlink("empty", root.join("link")).expect("create symlink");
+        assert_git_status(root, GitStatus::UNTRACKED);
+    }
+
+    #[test]
+    fn intent_to_add_is_unstaged_until_the_file_is_added() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+        git_init(root);
+        fs::write(root.join("note.txt"), b"scratch").expect("write note");
+
+        for (args, expected) in [
+            (["add", "--intent-to-add", "note.txt"], GitStatus::MODIFIED),
+            (["add", "--", "note.txt"], GitStatus::STAGED),
+        ] {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(root)
+                .status()
+                .expect("git add");
+            assert!(status.success(), "git {args:?} failed");
+            assert_git_status(root, expected);
+        }
     }
 
     #[test]

@@ -27,6 +27,8 @@ impl Module for PythonModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "python")?;
+
         let has_marker = ["requirements.txt", "pyproject.toml", "setup.py"]
             .into_iter()
             .any(|marker| context.marker_path(marker).is_some());
@@ -37,9 +39,6 @@ impl Module for PythonModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        // Validate and normalize format
-        let normalized_format = utils::validate_version_format(format, "python")?;
 
         let version = match get_python_version() {
             Some(v) => v,

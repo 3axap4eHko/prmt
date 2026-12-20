@@ -345,9 +345,9 @@ Each module may appear once per template. The parameterized `env` and `json` mod
 - Add `+owned` (or `+o`) to show only repos owned by the current user (e.g., `{git::full+owned}`)
 
 **Ok/Fail modules**:
-- `full` - Default symbol (❯)
-- `code` - Shows the actual exit code number
-- *Any other string* - Uses that string as the symbol (e.g., `{ok::✓}` shows ✓)
+- Omit the type (`{ok}` or `{fail}`) to show the default symbol.
+- Use `code` to show the exit code.
+- Any other string appears literally. For example, `{fail::full}` shows `full` on failure.
 
 **Time module**:
 - `24h` - 24-hour format HH:MM (default)
@@ -382,7 +382,8 @@ Add to your Claude Code `settings.json`:
 
 ### Type Validation
 
-The format parser validates types at parse time to catch errors early:
+Modules validate their format types during rendering. Version modules reject
+invalid types even outside a matching project or when you use `--no-version`.
 
 ```bash
 # Valid types for each module
@@ -486,6 +487,7 @@ export PRMT_TIMEOUT=50
 prmt [OPTIONS] [FORMAT]
 
 OPTIONS:
+    -f, --format <FORMAT>    Specify the format once, here or as a positional argument
     -n, --no-version        Skip version detection for speed
     -t, --timeout <MS>      Prompt timeout in ms (default 0, disabled)
     -d, --debug             Show debug information and timing

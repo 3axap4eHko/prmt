@@ -18,6 +18,7 @@ pub enum Token<'a> {
 pub struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    no_closing_brace: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -25,6 +26,7 @@ impl<'a> Parser<'a> {
         Self {
             bytes: input.as_bytes(),
             pos: 0,
+            no_closing_brace: false,
         }
     }
 
@@ -106,24 +108,7 @@ impl<'a> Parser<'a> {
                         Some(Token::Text(Cow::Borrowed("\\")))
                     }
                 }
-                b'{' => {
-                    if let Some(end_pos) = find_unescaped(self.bytes, abs_pos + 1, b'}') {
-                        let content = &self.bytes[abs_pos + 1..end_pos];
-
-                        if let Some(params) =
-                            parse_placeholder(unsafe { std::str::from_utf8_unchecked(content) })
-                        {
-                            self.skip_to(end_pos + 1);
-                            Some(Token::Placeholder(params))
-                        } else {
-                            self.skip_to(abs_pos + 1);
-                            Some(Token::Text(Cow::Borrowed("{")))
-                        }
-                    } else {
-                        self.skip_to(abs_pos + 1);
-                        Some(Token::Text(Cow::Borrowed("{")))
-                    }
-                }
+                b'{' => Some(self.placeholder_or_literal()),
                 b'}' => {
                     self.skip_to(abs_pos + 1);
                     Some(Token::Text(Cow::Borrowed("}")))
@@ -139,11 +124,44 @@ impl<'a> Parser<'a> {
             self.current_slice(start)
         })))
     }
+
+    fn placeholder_or_literal(&mut self) -> Token<'a> {
+        let start = self.pos + 1;
+        self.skip_to(start);
+        if self.no_closing_brace || matches!(self.remaining().first(), None | Some(b':' | b'}')) {
+            return Token::Text(Cow::Borrowed("{"));
+        }
+
+        let Some(end) = find_closing_brace(self.bytes, start) else {
+            self.no_closing_brace = true;
+            return Token::Text(Cow::Borrowed("{"));
+        };
+
+        self.skip_to(end + 1);
+        // Both delimiters are ASCII, so the intervening bytes form complete UTF-8 characters.
+        let content = unsafe { std::str::from_utf8_unchecked(&self.bytes[start..end]) };
+        let fields = split_fields(content);
+        Token::Placeholder(Params {
+            module: unescape_if_needed(fields[0]),
+            style: unescape_if_needed(fields[1]),
+            format: unescape_if_needed(fields[2]),
+            prefix: unescape_if_needed(fields[3]),
+            suffix: unescape_if_needed(fields[4]),
+        })
+    }
 }
 
-fn find_unescaped(bytes: &[u8], mut i: usize, target: u8) -> Option<usize> {
+#[cfg(test)]
+thread_local! {
+    static CLOSING_BRACE_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn find_closing_brace(bytes: &[u8], mut i: usize) -> Option<usize> {
+    #[cfg(test)]
+    CLOSING_BRACE_SEARCHES.set(CLOSING_BRACE_SEARCHES.get() + 1);
+
     while i < bytes.len() {
-        let offset = memchr::memchr2(b'\\', target, &bytes[i..])?;
+        let offset = memchr::memchr2(b'\\', b'}', &bytes[i..])?;
         let pos = i + offset;
         if bytes[pos] == b'\\' {
             i = pos + 2;
@@ -152,22 +170,6 @@ fn find_unescaped(bytes: &[u8], mut i: usize, target: u8) -> Option<usize> {
         return Some(pos);
     }
     None
-}
-
-fn parse_placeholder<'a>(content: &'a str) -> Option<Params<'a>> {
-    let fields = split_fields(content);
-
-    if fields[0].is_empty() {
-        return None;
-    }
-
-    Some(Params {
-        module: unescape_if_needed(fields[0]),
-        style: unescape_if_needed(fields[1]),
-        format: unescape_if_needed(fields[2]),
-        prefix: unescape_if_needed(fields[3]),
-        suffix: unescape_if_needed(fields[4]),
-    })
 }
 
 fn split_fields(s: &str) -> [&str; 5] {
@@ -332,6 +334,30 @@ mod tests {
             })
             .collect();
         assert_eq!(combined, "a\\qz");
+    }
+
+    #[test]
+    fn unmatched_openings_search_once_and_preserve_escapes() {
+        CLOSING_BRACE_SEARCHES.set(0);
+        let tokens = parse(r"{{{\}\n{");
+        assert_eq!(CLOSING_BRACE_SEARCHES.get(), 1);
+        assert_eq!(
+            tokens,
+            ["{", "{", "{", "}", "\n", "{"].map(|s| Token::Text(Cow::Borrowed(s)))
+        );
+    }
+
+    #[test]
+    fn empty_module_names_skip_search_and_preserve_later_placeholders() {
+        CLOSING_BRACE_SEARCHES.set(0);
+        let tokens = parse(r"{}{: {:{\:name}");
+        assert_eq!(CLOSING_BRACE_SEARCHES.get(), 1);
+        let (last, text) = tokens.split_last().unwrap();
+        assert_eq!(
+            text,
+            ["{", "}", "{", ": ", "{", ":"].map(|s| Token::Text(Cow::Borrowed(s)))
+        );
+        assert!(matches!(last, Token::Placeholder(params) if params.module == ":name"));
     }
 
     #[test]

@@ -142,14 +142,26 @@ jobs:
         run: |
           set -euo pipefail
           tag="$TAG_NAME"
-          state="$(gh release view "$tag" --json draft -q '.draft' 2>/dev/null || echo 'not_found')"
-          publish_after_upload=false
-          if [[ "$state" == "not_found" ]]; then
-            gh release create "$tag" --draft --title "Release $tag" --generate-notes
-            publish_after_upload=true
-          elif [[ "$state" == "true" ]]; then
-            publish_after_upload=true
-          fi
+          # gh release view can report "release not found" when the repository lookup fails.
+          state="$(gh api graphql -F owner='{owner}' -F repo='{repo}' -f tag="$tag" -f query='
+            query($owner: String!, $repo: String!, $tag: String!) {
+              repository(owner: $owner, name: $repo) {
+                release(tagName: $tag) { isDraft }
+              }
+            }' --jq '
+              .data.repository | select(has("release")) | .release
+              | if . == null then "missing" else .isDraft | booleans end')"
+          case "$state" in
+            missing)
+              gh release create "$tag" --draft --title "Release $tag" --generate-notes
+              publish_after_upload=true
+              ;;
+            true|false) publish_after_upload="$state" ;;
+            *)
+              echo "Unexpected release lookup result for $tag" >&2
+              exit 1
+              ;;
+          esac
 
           gh release upload "$tag" artifacts/* --clobber
 

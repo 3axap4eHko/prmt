@@ -1,86 +1,28 @@
 use crate::error::Result;
-use crate::executor::validate_module_occurrences;
+use crate::executor::render_parsed_template;
 use crate::module_trait::ModuleContext;
 use crate::parser::{Token, parse};
 use crate::registry::ModuleRegistry;
-use crate::style::{AnsiStyle, ModuleStyle, global_no_color};
-use is_terminal::IsTerminal;
 
 /// A parsed template intended for a single render.
 pub struct Template<'a> {
     tokens: Vec<Token<'a>>,
-    estimated_size: usize,
+    template_len: usize,
 }
 
 impl<'a> Template<'a> {
     /// Parse a template string.
     #[inline]
     pub fn new(template: &'a str) -> Self {
-        let tokens = parse(template);
-        let estimated_size = template.len() + (template.len() / 2) + 128;
         Self {
-            tokens,
-            estimated_size,
+            tokens: parse(template),
+            template_len: template.len(),
         }
     }
 
-    /// Render the template with the given registry and context
+    /// Render the template with the given registry and context, respecting `NO_COLOR`.
     pub fn render(&self, registry: &ModuleRegistry, context: &ModuleContext) -> Result<String> {
-        validate_module_occurrences(&self.tokens)?;
-
-        let mut output = String::with_capacity(self.estimated_size);
-
-        let no_color = global_no_color() || !IsTerminal::is_terminal(&std::io::stdout());
-
-        for token in &self.tokens {
-            match token {
-                Token::Text(text) => {
-                    output.push_str(text);
-                }
-                Token::Placeholder(params) => {
-                    let module = registry.get(&params.module).ok_or_else(|| {
-                        crate::error::PromptError::UnknownModule(params.module.to_string())
-                    })?;
-
-                    if let Some(text) = module.render(&params.format, context)?
-                        && !text.is_empty()
-                    {
-                        let has_prefix = !params.prefix.is_empty();
-                        let has_suffix = !params.suffix.is_empty();
-                        let styled = !params.style.is_empty() && !no_color;
-
-                        if styled {
-                            let style = AnsiStyle::parse(&params.style).map_err(|error| {
-                                crate::error::PromptError::StyleError {
-                                    module: params.module.to_string(),
-                                    error,
-                                }
-                            })?;
-
-                            style.write_start_codes(&mut output, context.shell);
-                            if has_prefix {
-                                output.push_str(&params.prefix);
-                            }
-                            output.push_str(&text);
-                            if has_suffix {
-                                output.push_str(&params.suffix);
-                            }
-                            style.write_reset(&mut output, context.shell);
-                        } else {
-                            if has_prefix {
-                                output.push_str(&params.prefix);
-                            }
-                            output.push_str(&text);
-                            if has_suffix {
-                                output.push_str(&params.suffix);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok(output)
+        render_parsed_template(&self.tokens, registry, context, false, self.template_len)
     }
 
     /// Get an iterator over the tokens in this template
@@ -97,8 +39,13 @@ impl<'a> Template<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detector::detect_from;
     use crate::error::PromptError;
     use crate::module_trait::Module;
+    use crate::modules::node::NodeModule;
+    use crate::modules::path::PathModule;
+    use crate::modules::rust::RustModule;
+    use crate::style::Shell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -110,6 +57,90 @@ mod tests {
         fn render(&self, _format: &str, _context: &ModuleContext) -> Result<Option<String>> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             Ok(Some("value".to_string()))
+        }
+    }
+
+    #[test]
+    fn renderers_keep_indicators_only_for_active_modules() {
+        let mut registry = ModuleRegistry::new();
+        registry.register("rust", Arc::new(RustModule));
+        registry.register("node", Arc::new(NodeModule));
+        let project = tempfile::tempdir().unwrap();
+        std::fs::write(project.path().join("Cargo.toml"), "").unwrap();
+        let inactive = ModuleContext {
+            no_version: true,
+            ..ModuleContext::default()
+        };
+        let active = ModuleContext {
+            detection: detect_from(&["Cargo.toml"].into(), project.path()),
+            ..inactive.clone()
+        };
+
+        for source in ["{rust:::[rust:]}", "{rust:::[rust:]}{node:::[node:]}"] {
+            let template = Template::new(source);
+            for (context, expected) in [(&inactive, ""), (&active, "[rust]")] {
+                assert_eq!(template.render(&registry, context).unwrap(), expected);
+                assert_eq!(
+                    crate::render_template(source, &registry, context, false).unwrap(),
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn renderers_agree_on_shell_styles_and_color_suppression() {
+        let mut registry = ModuleRegistry::new();
+        registry.register("path", Arc::new(PathModule));
+        let context = ModuleContext {
+            shell: Shell::Zsh,
+            cwd: Some("./feat%done".into()),
+            ..ModuleContext::default()
+        };
+        let source = "{path:red:s:[:]}";
+        let plain = "[feat%%done]";
+        let expected = if crate::style::global_no_color() {
+            plain
+        } else {
+            "%{\x1b[31m%}[feat%%done]%{\x1b[0m%}"
+        };
+        assert_eq!(
+            Template::new(source).render(&registry, &context).unwrap(),
+            expected
+        );
+        assert_eq!(
+            crate::render_template(source, &registry, &context, false).unwrap(),
+            expected
+        );
+        assert_eq!(
+            crate::render_template(source, &registry, &context, true).unwrap(),
+            plain
+        );
+    }
+
+    #[test]
+    fn only_zsh_escapes_percent_signs_in_module_values() {
+        let mut registry = ModuleRegistry::new();
+        registry.register("path", Arc::new(PathModule));
+        let source = "%n{path::s:%B[:]%b}%#";
+        let template = Template::new(source);
+
+        for (shell, expected) in [
+            (Shell::Zsh, "%n%B[feat%%done%%%%]%b%#"),
+            (Shell::Bash, "%n%B[feat%done%%]%b%#"),
+            (Shell::None, "%n%B[feat%done%%]%b%#"),
+        ] {
+            let context = ModuleContext {
+                shell,
+                cwd: Some("./feat%done%%".into()),
+                ..ModuleContext::default()
+            };
+            assert_eq!(template.render(&registry, &context).unwrap(), expected);
+            assert_eq!(
+                crate::render_template(source, &registry, &context, true).unwrap(),
+                expected
+            );
         }
     }
 

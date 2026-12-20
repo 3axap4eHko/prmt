@@ -39,6 +39,8 @@ impl Module for NodeModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "node")?;
+
         if context.marker_path("package.json").is_none() {
             return Ok(None);
         }
@@ -46,9 +48,6 @@ impl Module for NodeModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        // Validate and normalize format
-        let normalized_format = utils::validate_version_format(format, "node")?;
 
         let version = match get_node_version() {
             Some(v) => v,

@@ -27,6 +27,8 @@ impl Module for DenoModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "deno")?;
+
         let has_marker = ["deno.json", "deno.jsonc"]
             .into_iter()
             .any(|marker| context.marker_path(marker).is_some());
@@ -37,9 +39,6 @@ impl Module for DenoModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        // Validate and normalize format
-        let normalized_format = utils::validate_version_format(format, "deno")?;
 
         let version = match get_deno_version() {
             Some(v) => v,

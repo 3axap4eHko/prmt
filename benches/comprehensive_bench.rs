@@ -4,6 +4,7 @@ use prmt::style::Shell;
 use prmt::{ModuleContext, ModuleRegistry, Template, execute, parse};
 use std::collections::HashSet;
 use std::hint::black_box;
+use std::sync::Once;
 use std::time::Duration;
 
 fn setup_registry() -> ModuleRegistry {
@@ -144,12 +145,37 @@ fn bench_template_rendering(c: &mut Criterion) {
             BenchmarkId::from_parameter(name),
             &(&template, &registry, &context),
             |b, &(template, registry, context)| {
-                b.iter(|| template.render(black_box(registry), black_box(context)));
+                b.iter(|| {
+                    template
+                        .render(black_box(registry), black_box(context))
+                        .expect(name)
+                });
             },
         );
     }
 
     group.finish();
+}
+
+const SHELL_BASH: &str = "\u{250c}[{path:cyan}]\\n\u{2514}> ";
+const CORPORATE: &str = "[{path}] <{git::short}> {ok::$}{fail::$} ";
+
+fn check_prompt(name: &str, format: &str) {
+    let prompt = execute(format, true, Some(0), false).expect(name);
+    match format {
+        SHELL_BASH => {
+            let path = execute("{path:cyan}", true, Some(0), false).expect("cyan path");
+            assert_eq!(prompt, format!("\u{250c}[{path}]\n\u{2514}> "));
+        }
+        CORPORATE => {
+            let path = execute("{path}", true, Some(0), false).expect("path");
+            let branch = execute("{git::short}", true, Some(0), false).expect("short branch");
+            let expected = format!("[{path}] <{branch}> $ ");
+            assert_eq!(prompt, expected);
+            assert_eq!(execute(format, true, Some(1), false).expect(name), expected);
+        }
+        _ => assert!(!prompt.is_empty(), "{name} produced an empty prompt"),
+    }
 }
 
 fn bench_end_to_end_scenarios(c: &mut Criterion) {
@@ -158,7 +184,7 @@ fn bench_end_to_end_scenarios(c: &mut Criterion) {
 
     let scenarios = vec![
         ("minimal", "{path}"),
-        ("shell_bash", "\\u{250c}[{path:cyan}]\\n\\u{2514}> "),
+        ("shell_bash", SHELL_BASH),
         ("shell_fish", "{path:cyan} {git:purple}❯ "),
         (
             "shell_zsh",
@@ -172,12 +198,14 @@ fn bench_end_to_end_scenarios(c: &mut Criterion) {
             "verbose",
             "{path:cyan:absolute} ({rust:red:full} {node:green:full}) [{git:purple:full}] ",
         ),
-        ("corporate", "[{path}] <{git:short}> {ok:$:}{fail:$:} "),
+        ("corporate", CORPORATE),
     ];
 
     for (name, format) in scenarios {
+        let check = Once::new();
         group.bench_with_input(BenchmarkId::from_parameter(name), &format, |b, &format| {
-            b.iter(|| execute(black_box(format), true, Some(0), false));
+            check.call_once(|| check_prompt(name, format));
+            b.iter(|| execute(black_box(format), true, Some(0), false).expect(name));
         });
     }
 
@@ -248,7 +276,7 @@ fn bench_style_parsing(c: &mut Criterion) {
             BenchmarkId::from_parameter(name),
             &style_str,
             |b, &style_str| {
-                b.iter(|| AnsiStyle::parse(black_box(style_str)));
+                b.iter(|| AnsiStyle::parse(black_box(style_str)).expect(name));
             },
         );
     }

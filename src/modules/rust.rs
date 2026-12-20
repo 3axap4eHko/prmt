@@ -34,6 +34,8 @@ impl Module for RustModule {
     }
 
     fn render(&self, format: &str, context: &ModuleContext) -> Result<Option<String>> {
+        let normalized_format = utils::validate_version_format(format, "rust")?;
+
         if context.marker_path("Cargo.toml").is_none() {
             return Ok(None);
         }
@@ -41,8 +43,6 @@ impl Module for RustModule {
         if context.no_version {
             return Ok(Some(String::new()));
         }
-
-        let normalized_format = utils::validate_version_format(format, "rust")?;
 
         let version = match get_rust_version() {
             Some(v) => v,

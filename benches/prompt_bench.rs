@@ -1,9 +1,10 @@
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use prmt::detector::{DetectionContext, detect};
 use prmt::style::Shell;
-use prmt::{ModuleContext, ModuleRegistry, Template, execute};
+use prmt::{ModuleContext, ModuleRegistry, Params, Template, Token, execute};
 use std::collections::HashSet;
 use std::hint::black_box;
+use std::sync::Once;
 
 fn setup_registry() -> ModuleRegistry {
     use prmt::modules::*;
@@ -49,10 +50,22 @@ fn bench_parser(c: &mut Criterion) {
         });
     });
 
+    let check = Once::new();
     group.bench_function("single_placeholder", |b| {
-        b.iter(|| {
-            prmt::parse(black_box("{path:cyan:short:[:]"));
+        let format = "{path:cyan:short:[:]}";
+        check.call_once(|| {
+            assert_eq!(
+                prmt::parse(format),
+                [Token::Placeholder(Params {
+                    module: "path".into(),
+                    style: "cyan".into(),
+                    format: "short".into(),
+                    prefix: "[".into(),
+                    suffix: "]".into(),
+                })]
+            );
         });
+        b.iter(|| prmt::parse(black_box(format)));
     });
 
     group.bench_function("mixed_content", |b| {
@@ -83,17 +96,29 @@ fn bench_renderer(c: &mut Criterion) {
 
     group.bench_function("path_only", |b| {
         let template = Template::new("{path:cyan}");
-        b.iter(|| template.render(black_box(&registry), black_box(&ctx_path)));
+        b.iter(|| {
+            template
+                .render(black_box(&registry), black_box(&ctx_path))
+                .expect("path_only")
+        });
     });
 
     group.bench_function("path_and_git", |b| {
         let template = Template::new("{path:cyan} {git:purple}");
-        b.iter(|| template.render(black_box(&registry), black_box(&ctx_git)));
+        b.iter(|| {
+            template
+                .render(black_box(&registry), black_box(&ctx_git))
+                .expect("path_and_git")
+        });
     });
 
     group.bench_function("all_modules", |b| {
         let template = Template::new("{path:cyan} {rust:red} {node:green} {git:purple}");
-        b.iter(|| template.render(black_box(&registry), black_box(&ctx_full)));
+        b.iter(|| {
+            template
+                .render(black_box(&registry), black_box(&ctx_full))
+                .expect("all_modules")
+        });
     });
 
     group.finish();
@@ -113,7 +138,7 @@ fn bench_end_to_end(c: &mut Criterion) {
 
     for (name, format) in formats {
         group.bench_with_input(BenchmarkId::from_parameter(name), &format, |b, &format| {
-            b.iter(|| execute(black_box(format), true, Some(0), false));
+            b.iter(|| execute(black_box(format), true, Some(0), false).expect(name));
         });
     }
 
@@ -130,11 +155,19 @@ fn bench_git_module(c: &mut Criterion) {
     let context = ctx(false, None, &[".git"]);
 
     group.bench_function("branch_only", |b| {
-        b.iter(|| module.render(black_box("short"), black_box(&context)));
+        b.iter(|| {
+            module
+                .render(black_box("short"), black_box(&context))
+                .expect("branch_only")
+        });
     });
 
     group.bench_function("with_status", |b| {
-        b.iter(|| module.render(black_box("full"), black_box(&context)));
+        b.iter(|| {
+            module
+                .render(black_box("full"), black_box(&context))
+                .expect("with_status")
+        });
     });
 
     group.finish();
@@ -154,11 +187,19 @@ fn bench_version_modules(c: &mut Criterion) {
         let module = RustModule::new();
 
         group.bench_function("rust_no_version", |b| {
-            b.iter(|| module.render(black_box(""), black_box(&context_no_version)));
+            b.iter(|| {
+                module
+                    .render(black_box(""), black_box(&context_no_version))
+                    .expect("rust_no_version")
+            });
         });
 
         group.bench_function("rust_with_version", |b| {
-            b.iter(|| module.render(black_box(""), black_box(&context_with_version)));
+            b.iter(|| {
+                module
+                    .render(black_box(""), black_box(&context_with_version))
+                    .expect("rust_with_version")
+            });
         });
     }
 

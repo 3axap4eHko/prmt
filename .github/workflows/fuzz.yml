@@ -19,16 +19,23 @@ jobs:
           toolchain: nightly
 
       - name: Install cargo-fuzz
+        id: install
         run: cargo install cargo-fuzz
 
       - name: Run parser fuzzer
         run: |
           cd fuzz
           cargo fuzz run fuzz_parser -- -max_total_time=300
-        continue-on-error: true
 
       - name: Run renderer fuzzer
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           cd fuzz
           cargo fuzz run fuzz_renderer -- -max_total_time=300
-        continue-on-error: true
+
+      - name: Upload fuzzing failure inputs
+        if: failure() && steps.install.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: fuzz-artifacts
+          path: ./fuzz/artifacts/
