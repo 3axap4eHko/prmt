@@ -139,6 +139,9 @@ fn shell_from_name(value: &str) -> Option<style::Shell> {
     match name {
         "zsh" => Some(style::Shell::Zsh),
         "bash" => Some(style::Shell::Bash),
+        // Known shells that print the zsh/bash wrappers literally. Returning a match
+        // keeps detection from falling back to $SHELL, which is the login shell.
+        "nu" | "fish" | "pwsh" => Some(style::Shell::None),
         _ => None,
     }
 }
@@ -358,6 +361,27 @@ mod tests {
         let resolved = resolve_shell_from_sources(None, None, None);
 
         assert_eq!(resolved, style::Shell::None);
+    }
+
+    #[test]
+    fn unwrapped_parent_shell_overrides_login_shell() {
+        for name in ["nu", "fish", "-fish", "pwsh", "/usr/bin/nu\n"] {
+            let resolved = resolve_shell_from_sources(
+                None,
+                shell_from_name(name),
+                shell_from_name("/bin/bash"),
+            );
+
+            assert_eq!(resolved, style::Shell::None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn unknown_parent_process_falls_back_to_login_shell() {
+        let resolved =
+            resolve_shell_from_sources(None, shell_from_name("make"), shell_from_name("/bin/bash"));
+
+        assert_eq!(resolved, style::Shell::Bash);
     }
 
     #[test]
