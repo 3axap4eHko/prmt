@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fmt::Write;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -8,12 +9,17 @@ const COLOR_TRUE: u8 = 2;
 
 static NO_COLOR_STATE: AtomicU8 = AtomicU8::new(COLOR_UNKNOWN);
 
+/// Per <https://no-color.org>, an empty `NO_COLOR` counts as unset.
+fn no_color_requested(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
 pub fn global_no_color() -> bool {
     match NO_COLOR_STATE.load(Ordering::Relaxed) {
         COLOR_TRUE => true,
         COLOR_FALSE => false,
         _ => {
-            let detected = std::env::var_os("NO_COLOR").is_some();
+            let detected = no_color_requested(std::env::var_os("NO_COLOR").as_deref());
             NO_COLOR_STATE.store(
                 if detected { COLOR_TRUE } else { COLOR_FALSE },
                 Ordering::Relaxed,
@@ -302,6 +308,14 @@ mod tests {
     use super::*;
     use serial_test::serial;
     use std::env;
+
+    #[test]
+    fn no_color_requires_a_non_empty_value() {
+        assert!(!no_color_requested(None));
+        assert!(!no_color_requested(Some(OsStr::new(""))));
+        assert!(no_color_requested(Some(OsStr::new("1"))));
+        assert!(no_color_requested(Some(OsStr::new("0"))));
+    }
 
     fn unset_no_color() {
         unsafe {
